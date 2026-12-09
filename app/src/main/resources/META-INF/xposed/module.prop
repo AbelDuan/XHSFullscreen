@@ -2,3 +2,5 @@
 minApiVersion=100
 targetApiVersion=102
 # 模块名称取 android:label，描述取 android:description
+version=2.7.1
+versionCode=56

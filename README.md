@@ -681,3 +681,112 @@ I switch screen -> reload scale, tag=outer value=2
 `/data/user/0/com.xingin.xhs/files/mmkv/com.xingin.xhs_preferences` 里能同时看到
 `screen_scale_sp_key_outer` 与 `screen_scale_sp_key_inner` 两个键，说明两份档位都
 在独立保存。
+
+## 小红书 9.57.0 适配（v2.7.0）
+
+9.57.0 又换了两处混淆名。**枚举顺序也变了**，但实现一直运行时读 ordinal，所以
+代码只需要改两个常量数组：
+
+| 项目 | 9.56.0 | 9.57.0 | 不更新的后果 |
+|---|---|---|---|
+| 存储封装类 | `cce.h`（classes14.dex） | **`d5e.h`**（classes14.dex） | `installSplitScreenScale failed: ClassNotFoundException`，内外屏共用一份档位 |
+| 档位控制类 | `ms.n`（classes18.dex） | **`os.n`**（classes18.dex） | 特征扫描在 LSPosed 里拿不到类清单，`a()` / `f()` 都 hook 不上 |
+| 枚举 `$c` 顺序 | NORMAL, ZOOM_IN, ZOOM_OUT | **ZOOM_IN, NORMAL, ZOOM_OUT** | 无影响（读 `((Enum<?>)NORMAL).ordinal()`） |
+| `e(I)I` 映射 | LAGE+ZOOM_IN → 4 列 | **LAGE+ZOOM_IN → 5 列** | 无影响（列数一律借 `e()` 算） |
+| `d` / `b` / `a()` / `e(I)` / `f(Context)` / `g(I,F)` / `m(I,F)` | — | 全部不变 | 无需改动 |
+
+```java
+private static final String[] STORE_HINTS = {"d5e.h", "cce.h", "p7e.h", ...};
+private static final String[] SCALE_HINTS = {"os.n", "ms.n"};
+```
+
+### 怎么确认新名字（9.57.0 实操）
+
+```bash
+# 1) 找出含键的 dex（25 个 dex，只有 classes18 命中）
+python3 -c "import zipfile;z=zipfile.ZipFile('base.apk');print([i.filename for i in z.infolist() if i.filename.endswith('.dex') and b'screen_scale_sp_key' in z.read(i.filename)])"
+
+# 2) 单类反编译档位控制类，看它调用的存储类
+jadx --single-class os.n -d out classes18.dex
+#    d  = d5e.h.g().j("screen_scale_sp_key", os.n.c.NORMAL.ordinal());
+#    m  : d5e.h.g().u("screen_scale_sp_key", iG);
+
+# 3) 存储类定义在哪个 dex：扫 class_defs 的 descriptor，9.57.0 是 classes14.dex
+jadx --single-class d5e.h -d out14 classes14.dex
+#    static h g() / int j(String,int) / void u(String,int) —— 三条签名不变
+```
+
+### 9.57.0 验证日志（小米 18 Fold 实测）
+
+```
+I conf tree=false fill=true pad=45 margin=22
+I hooked SP read j(String,int)
+I hooked SP write u(String,int)
+I hooked scale a() for per-screen scale refresh
+I hooked ms.n.f(Context) for spanCount log
+I screenTag -> outer shortSide=1168 divider=1420
+I switch screen -> reload scale, tag=outer value=2
+I SPAN forced 4 list(s) -> 2 (onConfigurationChanged, sync)
+I SPAN screen=outer scale=2 spanCount=2
+-- 展开内屏（rotation 竖屏）--
+I screen state -> short=1671 width=1671 portrait (cfg 764x1081 @350)
+I switch screen -> reload scale, tag=inner value=1
+```
+
+内屏竖屏信息流 3 列、外屏 2 列，切屏各自保持。mmkv 里同时存在三个键：
+
+```
+screen_scale_sp_key_outer
+screen_scale_sp_key_inner
+screen_scale_sp_key          ← 横屏用的 plain key
+```
+
+## 小红书 9.58.0 适配（v2.7.1）
+
+9.58.0 只换了一处：**存储封装类 `d5e.h` → `b8e.h`**（仍在 classes14.dex）。
+
+档位控制类仍是 `os.n`（classes19.dex，dex 序号从 18 挪到 19），
+`a()` / `e(I)` / `f(Context)` / `g(I,F)` / `m(I,F)` 与静态字段 `d`、`b` 全部不变，
+所以 `SCALE_HINTS` 不用改。
+
+9.58.0 里没变的：
+
+| 项目 | 状态 |
+|---|---|
+| `os.n` 类名与全部方法签名 | 不变 |
+| `os.n.c` 枚举（ZOOM_IN/NORMAL/ZOOM_OUT） | 不变 |
+| `b8e.h`：`static g()` + `int j(String,int)` + `void u(String,int)` | 结构不变 |
+
+改法一行：
+
+```java
+STORE_HINTS = {"b8e.h", "d5e.h", "cce.h", "p7e.h", ...};
+```
+
+### 怎么确认（9.58.0 实操）
+
+```bash
+# 1) 含键的 dex：9.58.0 是 classes19.dex（9.57.0 是 classes18.dex）
+python3 -c "import zipfile;z=zipfile.ZipFile('base.apk');print([i.filename for i in z.infolist() if i.filename.endswith('.dex') and b'screen_scale_sp_key' in z.read(i.filename)])"
+
+# 2) 反编译档位类，看它调用哪个存储类
+jadx --single-class os.n -d out classes19.dex
+#    d = b8e.h.g().j("screen_scale_sp_key", os.n.c.NORMAL.ordinal());
+#    b8e.h.g().u("screen_scale_sp_key", iG);
+
+# 3) 确认存储类结构（定义在 classes14.dex）
+jadx --single-class b8e.h -d out14 classes14.dex
+```
+
+### 验证日志（9.58.0 实测）
+
+```
+I hooked SP read j(String,int)
+I hooked SP write u(String,int)
+I hooked scale a() for per-screen scale refresh
+I divider=1420 (1168~1672)
+I screenTag -> outer shortSide=1168 divider=1420
+I screen state -> short=1168 width=1168 portrait (cfg 534x783 @350)
+I switch screen -> reload scale, tag=outer value=2
+I SPAN screen=outer scale=2 spanCount=2
+```
