@@ -343,6 +343,26 @@ jadx --single-class 'c8e.h' -d out14 classes14.dex
 | `c8e.h`：`static g()` + `int j(String,int)` + `void u(String,int)` + 静态 `Context e` | 不变 |
 | `RecyclerView.setLayoutManager` / `GridLayoutManager.setSpanCount` 链路 | 不变（日志确认 hook 装上） |
 
+### 9.58.1 验证日志（小米 18 Fold 实测，v2.7.2）
+
+```
+I hooked SP read j(String,int)
+I hooked SP write u(String,int)
+I hooked scale a() for per-screen scale refresh
+I divider=1420 (1168~1672)
+I screenTag -> outer shortSide=1168 divider=1420
+I switch screen -> reload scale, tag=outer value=2
+I SPAN screen=outer scale=2 spanCount=2            ← 外屏截图实测 2 列
+-- wm size 1672x2364（模拟内屏几何，同一套代码路径）--
+I screenTag -> inner shortSide=1671 divider=1420
+I switch screen -> reload scale, tag=inner value=1
+I SPAN forced 4 list(s) -> 3 (onConfigurationChanged, sync)
+I SPAN screen=inner scale=1 spanCount=3            ← 内屏 3 列
+```
+
+mmkv 里同时存在 `screen_scale_sp_key_inner` 与 `screen_scale_sp_key_outer`，
+两块屏各读各的档位、各算各的列数 —— 这就是「内外屏列数互相独立」。
+
 ### 另一处已知变化（不影响列数）
 
 9.58.1 里 `wj9.c0`（详情页边距的源头方法 `y0(ZZ)`）已经不在，模块启动日志会打：
