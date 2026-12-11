@@ -296,6 +296,64 @@ logcat -d | grep XHSFullscreen
 # switch screen -> reload scale, tag=outer value=2  切到外屏，恢复档位 2
 ```
 
+## 小红书 9.58.1 适配（v2.7.2）
+
+9.58.1（versionCode 9581801，2026-12-11 推送）又只换了一处：**存储封装类
+`b8e.h` → `c8e.h`**（仍定义在 `classes14.dex`）。档位控制类仍是 `os.n`
+（定义在 `classes19.dex`，全包只有 `classes19.dex` 含 `screen_scale_sp_key`），
+`a()` / `e(I)` / `f(Context)` / `g(I,F)` / `m(I,F)` 与静态字段 `d`、`b` 全部不变。
+
+不改的后果（9.58.1 实测日志）：
+
+```
+E installSplitScreenScale failed: java.lang.ClassNotFoundException: store class not found by signature
+```
+
+即：`screen_scale_sp_key` 不再被拆成 `_inner` / `_outer`，内外屏共用一份档位 ——
+现象与用户反馈一致：**内屏调好的列数会被带到外屏**。
+
+改法一行：
+
+```java
+STORE_HINTS = {"c8e.h", "b8e.h", "d5e.h", "cce.h", "p7e.h", ...};
+```
+
+### 怎么确认（9.58.1 实操）
+
+```bash
+# 1) 全包只有 classes19.dex 含键
+python3 -c "import zipfile;z=zipfile.ZipFile('base.apk');print([i.filename for i in z.infolist() if i.filename.endswith('.dex') and b'screen_scale_sp_key' in z.read(i.filename)])"
+
+# 2) 反编译档位类，看它调哪个存储类
+jadx --single-class 'os.n' -d out19 classes19.dex
+#    static { d = c8e.h.g().j("screen_scale_sp_key", c.NORMAL.ordinal()); }
+#    m(I,F): c8e.h.g().u("screen_scale_sp_key", iG);
+
+# 3) 确认存储类结构（classes14.dex）
+jadx --single-class 'c8e.h' -d out14 classes14.dex
+#    static h g() / int j(String,int) / void u(String,int)  —— 三条签名不变
+```
+
+### 9.58.1 里没变的部分
+
+| 项目 | 状态 |
+|---|---|
+| `os.n` 类名与 `a()` / `e(I)` / `f(Context)` / `g(I,F)` / `m(I,F)` | 不变 |
+| `os.n.c` 枚举（ZOOM_IN/NORMAL/ZOOM_OUT）、`os.n.d`（TINNY…LAGE） | 不变 |
+| `c8e.h`：`static g()` + `int j(String,int)` + `void u(String,int)` + 静态 `Context e` | 不变 |
+| `RecyclerView.setLayoutManager` / `GridLayoutManager.setSpanCount` 链路 | 不变（日志确认 hook 装上） |
+
+### 另一处已知变化（不影响列数）
+
+9.58.1 里 `wj9.c0`（详情页边距的源头方法 `y0(ZZ)`）已经不在，模块启动日志会打：
+
+```
+I wj9.c0.y0 not present in this version: java.lang.ClassNotFoundException: wj9.c0
+```
+
+这只影响「源头归一内边距」那一层，详情页留白仍由 `onMeasure` + `OnPreDrawListener`
+两层纠正（首帧即正确），列数逻辑完全不经过它。
+
 ## 构建
 
 ### 方式一:本地 dexswap(推荐,无需联网/无需 Gradle)
@@ -308,6 +366,12 @@ logcat -d | grep XHSFullscreen
 只重新编译 `classes.dex` 并替换。与本机容器环境兼容
 (SDK 自带的 aapt2 是 Android 目标二进制,proot 内无法执行;
 Debian 版 aapt2 2.19 解析不了 SDK 36 的 `resources.arsc`)。
+
+脚本会自己找工具链:优先 `ANDROID_JAR` / `R8_JAR` / `LIBXP` / `APKSIGNER_JAR` 环境变量,
+其次本机统一工具链 `$DSH_TOOLCHAIN`(默认 `/root/.dsh/toolchain`),最后才是历史路径
+`/root/LSP&KSU/work/...`;没有独立的 `apksigner` 命令时自动走 `java -jar`。
+`META-INF/xposed/`(`module.prop` / `scope.list` / `java_init.list`)会从源码补进产物,
+`module.prop` 的 version/versionCode 跟 `app/build.gradle` 同步。
 
 工具链(本机已就位):
 

@@ -24,14 +24,42 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/app/src/main/java"
 OUT="$HERE/build_local"
 
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64
+# 工具链定位：优先环境变量，其次本机统一工具链 $DSH_TOOLCHAIN（默认
+# /root/.dsh/toolchain），最后才是历史路径 /root/LSP&KSU/work/...。
+# 这样换机器/换目录都不用改脚本。
+TC="${DSH_TOOLCHAIN:-/root/.dsh/toolchain}"
+
+pick() {  # pick <变量名> <候选文件...>：取第一个存在的文件
+  local var="$1"; shift
+  for c in "$@"; do
+    [ -f "$c" ] && { eval "$var=\"\$c\""; return 0; }
+  done
+  return 1
+}
+
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME}/bin/javac" ]; then
+  for c in "$TC/jdk17" /usr/lib/jvm/java-17-openjdk-arm64; do
+    [ -x "$c/bin/javac" ] && { JAVA_HOME="$c"; break; }
+  done
+fi
 export JAVA_HOME
 export PATH="$JAVA_HOME/bin:$PATH"
 
-ANDROID_JAR="/root/LSP&KSU/work/sdk/platforms/android-36/android.jar"
-R8_JAR="/root/LSP&KSU/work/tools/r8.jar"
-LIBXP="$HERE/app/libs/libxposed-api-102.jar"
+pick ANDROID_JAR "${ANDROID_JAR:-}" "/root/LSP&KSU/work/sdk/platforms/android-36/android.jar" \
+     "$TC/sdk/platforms/android-36/android.jar" "$TC/sdk/platforms/android-37.0/android.jar" || true
+pick R8_JAR "${R8_JAR:-}" "/root/LSP&KSU/work/tools/r8.jar" "$TC/libs/d8.jar" || true
+pick LIBXP "${LIBXP:-}" "$HERE/app/libs/libxposed-api-102.jar" "$TC/libs/libxposed-api-102.jar" || true
+pick APKSIGNER_JAR "${APKSIGNER_JAR:-}" "$TC/libs/apksigner.jar" || true
 KS="$HERE/debug.keystore"
+
+# apksigner 没有独立可执行文件时走 `java -jar`
+apksigner_run() {
+  if command -v apksigner >/dev/null 2>&1; then
+    apksigner "$@"
+  else
+    java -jar "$APKSIGNER_JAR" "$@"
+  fi
+}
 
 BASE="${1:-$HERE/base/XHSFullscreen-base.apk}"
 
@@ -39,7 +67,28 @@ for f in "$ANDROID_JAR" "$R8_JAR" "$LIBXP" "$BASE"; do
   [ -e "$f" ] || { echo "缺少必要文件: $f" >&2; exit 1; }
 done
 
+# 版本号从 build.gradle 读一次，清单与 module.prop 都用它（避免两处漂移）。
+VCODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]\+\([0-9]\+\).*/\1/p' app/build.gradle | head -1)"
+VNAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\(.*\)".*/\1/p' app/build.gradle | head -1)"
+if [ -z "$VCODE" ] || [ -z "$VNAME" ]; then
+  echo "读不到 app/build.gradle 里的 versionCode / versionName" >&2
+  exit 1
+fi
+
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex"
+
+# ---- META-INF/xposed：LSPosed 读的模块元数据 ----
+# BASE（历史产物）里可能没有这三份文件，dexswap 只管 dex，必须从源码补回来，
+# 否则装上去管理器里是「无描述 / 无作用域」。module.prop 的 version 也要跟
+# build.gradle 同步，不能让它永远停在写死的那一版。
+META_SRC="$HERE/app/src/main/resources/META-INF/xposed"
+META_OUT="$OUT/META-INF/xposed"
+mkdir -p "$META_OUT"
+for f in java_init.list scope.list module.prop; do
+  [ -f "$META_SRC/$f" ] || { echo "缺少 $META_SRC/$f" >&2; exit 1; }
+  cp "$META_SRC/$f" "$META_OUT/$f"
+done
+sed -i -E "s/^version=.*/version=$VNAME/; s/^versionCode=.*/versionCode=$VCODE/" "$META_OUT/module.prop"
 
 echo "[1/4] javac 编译 ..."
 find "$SRC" -name '*.java' > "$OUT/sources.txt"
@@ -62,12 +111,6 @@ echo "[3/4] dexswap 组装（复用 BASE 的资源，只换 dex）..."
 # 装上去 versionName 还是 1.7。这里直接改二进制清单，改动最小：
 #   versionCode  → 属性区里的整数立即数，原地改
 #   versionName  → 字符串池里的条目，原地改写（消耗池尾填充余量）
-VCODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]\+\([0-9]\+\).*/\1/p' app/build.gradle | head -1)"
-VNAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\(.*\)".*/\1/p' app/build.gradle | head -1)"
-if [ -z "$VCODE" ] || [ -z "$VNAME" ]; then
-  echo "读不到 app/build.gradle 里的 versionCode / versionName" >&2
-  exit 1
-fi
 echo "  写入版本: versionCode=$VCODE versionName=$VNAME"
 python3 - "$BASE" "$OUT/AndroidManifest.xml" "$VCODE" "$VNAME" <<'PY'
 # 把版本号写进 BASE 的二进制清单。
@@ -214,11 +257,13 @@ PY
 #   Gradle/AGP 会自动对齐，所以 CI 产物没这个问题 —— 只有本脚本产物有。
 #   下面按 ZIP 规范逐条写本地文件头/中央目录，用 extra field 把每个条目
 #   的数据起点补齐到 4 字节边界。
-python3 - "$BASE" "$OUT/dex/classes.dex" "$OUT/app-unsigned.apk" "$OUT/AndroidManifest.xml" <<'PY'
+python3 - "$BASE" "$OUT/dex/classes.dex" "$OUT/app-unsigned.apk" "$OUT/AndroidManifest.xml" "$META_OUT" <<'PY'
 import sys, zipfile, struct, zlib
 
-base, dex, out, manifest = sys.argv[1:5]
-drop = ('classes.dex', 'classes2.dex', 'META-INF/MANIFEST.MF')
+base, dex, out, manifest, meta_dir = sys.argv[1:6]
+drop = ('classes.dex', 'classes2.dex', 'META-INF/MANIFEST.MF',
+        'META-INF/xposed/module.prop', 'META-INF/xposed/scope.list',
+        'META-INF/xposed/java_init.list')
 
 items = []
 with zipfile.ZipFile(base) as zin:
@@ -236,6 +281,14 @@ with zipfile.ZipFile(base) as zin:
         items.append((n, zin.read(n), it.compress_type, it.date_time))
 items.append(('classes.dex', open(dex, 'rb').read(), zipfile.ZIP_DEFLATED,
               (1980, 1, 1, 0, 0, 0)))
+
+# LSPosed 的模块元数据（BASE 里可能没有，统一用源码里那三份）。
+import os
+for fn in ('module.prop', 'scope.list', 'java_init.list'):
+    p = os.path.join(meta_dir, fn)
+    if os.path.isfile(p):
+        items.append(('META-INF/xposed/' + fn, open(p, 'rb').read(),
+                      zipfile.ZIP_DEFLATED, (1980, 1, 1, 0, 0, 0)))
 
 f = open(out, 'wb')
 recs = []
@@ -308,13 +361,14 @@ APK="$OUT/XHSFullscreen.apk"
 # 因此 [3/4] 做好的 4 字节对齐会被完整保留。
 # （jarsigner 走 v1 方案，会把 MANIFEST.MF 塞回包里重新写一遍 zip，
 #   对齐当场丢失 —— 实测 resources.arsc 从 mod4=0 变成 mod1 —— 所以不用它。）
-APKSIGNER="${APKSIGNER:-apksigner}"
-"$APKSIGNER" sign \
+# 用 apksigner 出 v2/v3 签名：它只在文件末尾追加签名块，不重新打包 zip，
+# 因此 [3/4] 做好的 4 字节对齐会被完整保留。
+apksigner_run sign \
   --ks "$KS" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey \
   --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
   --out "$APK" "$OUT/app-unsigned.apk"
-"$APKSIGNER" verify "$APK" >/dev/null
+apksigner_run verify "$APK" >/dev/null
 
 echo
 echo "构建完成: $APK"
