@@ -91,7 +91,7 @@ public class MainHook extends XposedModule {
     private static final String XHS = "com.xingin.xhs";
 
     /** 与 app/build.gradle 的 versionName 保持一致，用于「加载的是哪份代码」的排查。 */
-    private static final String VERSION = "2.7.2";
+    private static final String VERSION = "2.7.3";
     private static final int MAX_DEPTH = 6;
 
     // Symmetric L/R padding at/above this (px) is treated as the detail-page
@@ -1633,14 +1633,14 @@ public class MainHook extends XposedModule {
      */
     // 已知的存储封装类名，按版本从新到旧。混淆名会随版本变：
     //   9.54.0 q3e.h / 9.54.1 s3e.h / 9.55.0 p7e.h / 9.56.0 cce.h / 9.57.0 d5e.h
-    //   9.58.0 b8e.h / 9.58.1 c8e.h
+    //   9.58.0 b8e.h / 9.58.1 c8e.h / 9.59.0 r7e.h
     // 新版本若又改名，用下面的方法找（已验证可复现）：
     //   1) 在 dex 里搜字符串 "screen_scale_sp_key"，命中类就是档位控制类
     //      （9.56.0 是 ms.n，9.57.0 / 9.58.0 是 os.n）；
     //   2) 反编译该类的 <clinit>() 与 m(I,F)I，里面会 `invoke-static L<存储类>;->g()`
     //      与 `invoke-virtual L<存储类>;->u(Ljava/lang/String;I)V`；
     //   3) 该类即存储封装类，结构恒为：static g()返回自身 + j(String,int)I + u(String,int)V。
-    private static final String[] STORE_HINTS = {"c8e.h", "b8e.h", "d5e.h", "cce.h", "p7e.h", "q3e.h", "s3e.h", "r3e.h", "t3e.h"};
+    private static final String[] STORE_HINTS = {"r7e.h", "c8e.h", "b8e.h", "d5e.h", "cce.h", "p7e.h", "q3e.h", "s3e.h", "r3e.h", "t3e.h"};
 
     /**
      * 找到小红书的键值存储封装类。
@@ -1679,7 +1679,7 @@ public class MainHook extends XposedModule {
     private static volatile Class<?> sScaleEnum = null;
 
     /** 已知的混淆名，命中即用；未命中再按特征扫描。 */
-    private static final String[] SCALE_HINTS = {"os.n", "ms.n"};
+    private static final String[] SCALE_HINTS = {"xs.n", "os.n", "ms.n"};
 
     /**
      * 找到档位控制类（9.54.1 里仍是 ms.n，但不能指望它永远不变）。

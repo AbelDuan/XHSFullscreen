@@ -374,6 +374,60 @@ I wj9.c0.y0 not present in this version: java.lang.ClassNotFoundException: wj9.c
 这只影响「源头归一内边距」那一层，详情页留白仍由 `onMeasure` + `OnPreDrawListener`
 两层纠正（首帧即正确），列数逻辑完全不经过它。
 
+## 小红书 9.59.0 适配（v2.7.3）
+
+9.59.0（versionCode 9590803，2026-12-16 推送）换了两处混淆名：
+
+| 项目 | 9.58.1 | 9.59.0 | 说明 |
+|---|---|---|---|
+| 档位控制类 | `os.n`（classes19.dex） | **`xs.n`**（classes19.dex） | `a()/e(I)/f(Context)/g(I,F)/m(I,F)`、静态字段 `a`/`b`/`c`/`d`、内部枚举全部不变 |
+| 存储封装类 | `c8e.h`（classes14.dex） | **`r7e.h`**（classes14.dex） | 仍是 `static g()` + `int j(String,int)` + `void u(String,int)` + `static Context e` |
+
+全包仍只有 `classes19.dex` 含 `screen_scale_sp_key`；`xs.n.<clinit>()` 里
+`d = r7e.h.g().j("screen_scale_sp_key", c.NORMAL.ordinal())`，
+`xs.n.m(I,F)` 里 `r7e.h.g().u("screen_scale_sp_key", iG)`。
+
+改法两行：
+
+```java
+STORE_HINTS = {"r7e.h", "c8e.h", "b8e.h", ...};
+SCALE_HINTS = {"xs.n", "os.n", "ms.n"};
+```
+
+### 怎么确认（9.59.0 实操）
+
+本轮 `jadx --single-class 'os.n'` 在 classes19.dex 里是
+`Input class not found: os.n` —— 说明类名变了、不再是“方法签名变了”。
+用一个小小的 dex 解析脚本在 classes19.dex 的 `const-string` 指令里搜
+`screen_scale_sp_key` 的字符串下标，命中的类是 `Lxs/n;`；
+再 `jadx --single-class 'xs.n'` 看它的 `<clinit>` 调的是 `r7e.h.g()`。
+同理扫 class_defs 找到 `Lr7e/h;` 定义在 classes14.dex，反编译确认方法签名未变。
+
+模块依赖的其他名字都还在：`CommentListView`、`AsyncImageInfoView`、
+`NoteDetailContentView`、`AsyncImageDisplayView`、`ImageGalleryView`、
+`androidx.recyclerview.widget.GridLayoutManager` / `StaggeredGridLayoutManager`。
+
+`wj9.c0` 仍然不存在（9.58.1 起就没了），启动打一条 WARN；详情页留白仍由
+measure/preDraw 两层纠正，不影响列数。
+
+### 9.59.0 验证日志（实测，v2.7.3）
+
+```
+I hooked SP read j(String,int)
+I hooked SP write u(String,int)
+I hooked scale a() for per-screen scale refresh
+I divider=1420 (1168~1672)
+I screenTag -> outer shortSide=1168 divider=1420
+I switch screen -> reload scale, tag=outer value=2
+I SPAN forced 4 list(s) -> 2 (onConfigurationChanged, sync)
+I screenTag -> inner shortSide=1671 divider=1420
+I switch screen -> reload scale, tag=inner value=1
+I SPAN forced 4 list(s) -> 3 (onConfigurationChanged, sync)
+```
+
+合上外屏 / 展开内屏反复切换时，两边各自读自己的档位
+（outer=2 → 2 列、inner=1 → 3 列），列数互不影响。
+
 ## 构建
 
 ### 方式一:本地 dexswap(推荐,无需联网/无需 Gradle)
