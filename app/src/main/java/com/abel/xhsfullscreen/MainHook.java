@@ -91,7 +91,7 @@ public class MainHook extends XposedModule {
     private static final String XHS = "com.xingin.xhs";
 
     /** 与 app/build.gradle 的 versionName 保持一致，用于「加载的是哪份代码」的排查。 */
-    private static final String VERSION = "2.7.3";
+    private static final String VERSION = "2.8.0";
     private static final int MAX_DEPTH = 6;
 
     // Symmetric L/R padding at/above this (px) is treated as the detail-page

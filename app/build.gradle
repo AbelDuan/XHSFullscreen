@@ -6,8 +6,8 @@ android {
         applicationId "com.abel.xhsfullscreen"
         minSdkVersion 27
         targetSdkVersion 36
-        versionCode 58
-        versionName "2.7.3"
+        versionCode 59
+        versionName "2.8.0"
         // 必须单 dex：见 gradle.properties 说明
         multiDexEnabled false
     }
